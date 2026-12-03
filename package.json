@@ -1,0 +1,19 @@
+{
+  "name": "boundary-box-sdk",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Zero-dependency multi-layer Boundary Box SDK: 256-bit byte/char masks, static ASM/opcode verifier, LEB128 WASM compiler & pre-instantiation verifier, interval arithmetic & framed structs, CSS containment auditor, and self-contained immutable PNG (bbOx + Ed25519) media containers.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/eyeoverthink/boundary-box-sdk.git"
+  },
+  "homepage": "https://eyeoverthink.github.io/boundary-box-sdk/",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/boundary-box.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
