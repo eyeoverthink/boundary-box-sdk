@@ -30,6 +30,10 @@
 npm test
 ```
 
+## GitHub Pages deployment
+
+Before deploying, enable GitHub Pages in the repository's **Settings → Pages** and select **GitHub Actions** as the build and deployment source. The workflow publishes `docs/` when it or the workflow changes on `main`; it can also be run manually from **Actions → Deploy GitHub Pages → Run workflow**. If `actions/configure-pages` reports "Get Pages site failed", check the Pages settings and rerun the workflow.
+
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE).
