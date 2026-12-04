@@ -30,6 +30,7 @@
 ## Quick Start
 
 ```bash
+npm install @eyeoverthink/boundary-box-sdk
 npm test
 ```
 
