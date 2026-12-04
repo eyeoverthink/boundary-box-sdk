@@ -1,13 +1,14 @@
-# Boundary Box SDK (`v1.0.0`)
+# Boundary Box SDK (`v2.0.0`)
 
 [![CI](https://github.com/eyeoverthink/boundary-box-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/eyeoverthink/boundary-box-sdk/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-**Zero-dependency multi-layer Boundary Box SDK, formal theory specification, and 100% offline visual workbench** treating containment as intrinsic artifact geometry $B = (D, M, C, E, H)$ across bytes, Unicode, opcodes/ASM, WebAssembly binaries, interval arithmetic & framed structs, CSS rules, and self-contained immutable PNG media containers.
+**Zero-dependency multi-layer Boundary Box SDK, formal theory specification, and 100% offline visual workbench** treating containment as intrinsic artifact geometry $B = (D, M, C, E, H)$ across bytes, Unicode, opcodes/ASM, WebAssembly binaries, interval arithmetic & framed structs, CSS rules, immutable PNG media containers, **3-Layer RFC 6962 ECS Merkle Binding + 2-bit DNA Codec**, and **Authenticated AES-256-GCM State Capsules + 9-State TruthLedger**.
 
-- **Live 100% Offline 6-Tab Workbench:** https://eyeoverthink.github.io/boundary-box-sdk/
-- **Formal Theory & Hypotheses H1–H5:** [THEORY.md](THEORY.md)
-- **Repository:** https://github.com/eyeoverthink/boundary-box-sdk (`v1.0.0`, Apache-2.0)
+- **Live 100% Offline 7-Tab Workbench:** https://eyeoverthink.github.io/boundary-box-sdk/
+- **Companion Full-Screen Studio:** https://eyeoverthink.github.io/ecs-data-security-studio/
+- **Formal Theory & Hypotheses H1–H7:** [THEORY.md](THEORY.md)
+- **Repository:** https://github.com/eyeoverthink/boundary-box-sdk (`v2.0.0`, Apache-2.0)
 
 ---
 
@@ -21,6 +22,8 @@
 | **Functions & Framed Structs** | [`src/interval-ds-box.js`](src/interval-ds-box.js) | `IntervalBox`, `evaluateExpressionBox()` (fails closed if divisor contains `0`), `FramedBoxStruct` (`FBOX` + SHA-256 footer) |
 | **CSS Containment** | [`src/css-box.js`](src/css-box.js) | `auditCssBox()` blocking external `url(...)`, `@import`, attribute-probe selectors (`^=`, `*=`, `$=`), `z-index` escapes, and missing `contain` |
 | **Immutable Media Box (PNG + `bbOx`)** | [`src/media-box.js`](src/media-box.js) | ISO 15948 PNG encoder (`encodePngRgba`) + ancillary `bbOx` chunk (pixel SHA-256, `policyBox`, `parentBoxDigest`, WebCrypto **Ed25519**) |
+| **ECS Rigidbody + DNA + 3-Layer Merkle (`v2.0`)** | [`src/ecs-merkle-box.js`](src/ecs-merkle-box.js) | `packCharsAndDwords()`, deterministic `EcsRigidbodyArena`, 2-bit `ATGC` DNA codec & `analyzeDna()`, 3-Layer RFC 6962 Merkle Tree + Ed25519 seal & branch diff |
+| **Encrypted Capsule & TruthLedger (`v2.0`)** | [`src/encrypted-box.js`](src/encrypted-box.js) | `encryptBoxSnapshot()` / `decryptBoxSnapshot()` (`PBKDF2 >= 210,000` + `AES-256-GCM` + gzip + SHA-256), 9-State `TruthLedger` |
 
 ---
 

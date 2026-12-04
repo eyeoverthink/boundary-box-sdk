@@ -31,12 +31,26 @@ import {
   createMediaBoundaryBox,
   verifyMediaBoundaryBox,
   deriveChildMediaBox,
+  ECS_MERKLE_LEAF_KEYS,
+  packCharsAndDwords,
+  EcsRigidbodyArena,
+  encodeBytesToDna2Bit,
+  decodeDna2BitToBytes,
+  analyzeDna,
+  buildEcsMerkleTree,
+  sealEcsMerkleBundle,
+  verifyEcsMerkleBundle,
+  MIN_PBKDF2_ITERATIONS,
+  TRUTH_STATES,
+  encryptBoxSnapshot,
+  decryptBoxSnapshot,
+  TruthLedger,
 } from "../src/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 test("Package parity: src/*.js and docs/lib/*.js are byte-identical", () => {
-  assert.equal(VERSION, "1.0.0");
+  assert.equal(VERSION, "2.0.0");
   const files = [
     "index.js",
     "byte-char-box.js",
@@ -45,6 +59,8 @@ test("Package parity: src/*.js and docs/lib/*.js are byte-identical", () => {
     "interval-ds-box.js",
     "css-box.js",
     "media-box.js",
+    "ecs-merkle-box.js",
+    "encrypted-box.js",
   ];
   for (const f of files) {
     const a = fs.readFileSync(path.join(__dirname, "../src", f), "utf8");
@@ -213,4 +229,96 @@ test("H5: CSS containment auditor + Immutable PNG (bbOx + Ed25519) create, verif
   const tamperedCheck = await verifyMediaBoundaryBox(tamperedPng);
   assert.equal(tamperedCheck.ok, false);
   assert.equal(tamperedCheck.crcValid, false);
+});
+
+test("H6: ECS-Rigidbody Char/DWORD packing, 300-tick wall containment, 2-bit DNA codec & 3-Layer Merkle Ed25519 verification", async () => {
+  const sample = "Run(3,4)=>25!";
+  const packed = packCharsAndDwords(sample);
+  assert.equal(packed.byteLength, 13);
+  assert.equal(packed.chars.length, 13);
+  assert.equal(packed.dwords.length, 4); // ceil(13 / 4)
+
+  for (const mode of ["chars", "dwords"]) {
+    const arena = new EcsRigidbodyArena({ mode, text: sample, width: 320, height: 180 });
+    for (let i = 0; i < 300; i++) arena.step(1 / 60);
+    const stats = arena.stats();
+    assert.equal(stats.outOfBoundsCount, 0, `${mode} mode escaped containment wall`);
+    assert.ok(stats.wallBounces > 0);
+  }
+
+  // Lossless 2-bit DNA codec + Shannon entropy <= 2.0
+  const dna = encodeBytesToDna2Bit(sample);
+  assert.equal(dna.length, sample.length * 4);
+  const decoded = new TextDecoder().decode(decodeDna2BitToBytes(dna));
+  assert.equal(decoded, sample);
+  const dnaStats = analyzeDna(dna);
+  assert.ok(dnaStats.shannonEntropyBits > 0 && dnaStats.shannonEntropyBits <= 2.0);
+  assert.ok(dnaStats.gcPercent >= 0 && dnaStats.gcPercent <= 100);
+
+  // 3-Layer RFC 6962 Merkle Tree + Ed25519 signature
+  const leaves = {
+    day: "Mon",
+    month: "12",
+    year: "2026",
+    terminal: ":> SHA OK",
+    dna,
+    code: sample,
+    time: "12:48:00",
+    media: "frame-hash-abc",
+  };
+  assert.equal(ECS_MERKLE_LEAF_KEYS.length, 8);
+  const tree = await buildEcsMerkleTree(leaves);
+  assert.equal(tree.layer1.length, 8);
+  assert.equal(tree.layer2.length, 4);
+  assert.equal(tree.layer2Upper.length, 2);
+
+  const bundle = await sealEcsMerkleBundle(leaves);
+  const valid = await verifyEcsMerkleBundle(bundle);
+  assert.equal(valid.ok, true);
+  assert.equal(valid.signatureValid, true);
+  assert.equal(valid.rootMatch, true);
+
+  // Mutate 'dna' (index 4) and 'code' (index 5) -> both sit under L2[2] and L2Upper[1]
+  const tampered = await verifyEcsMerkleBundle(bundle, { ...leaves, dna: dna + "AAAA", code: sample + " " });
+  assert.equal(tampered.ok, false);
+  assert.equal(tampered.rootBroken, true);
+  assert.deepEqual(tampered.tamperedKeys, ["dna", "code"]);
+  assert.deepEqual(tampered.brokenLayer1, [4, 5]);
+  assert.deepEqual(tampered.brokenLayer2, [2]);
+  assert.deepEqual(tampered.brokenLayer2Upper, [1]);
+});
+
+test("H7: AES-256-GCM State Capsules (PBKDF2 >= 210k + SHA-256) fail closed on tamper/wrong passphrase & 9-State TruthLedger", async () => {
+  assert.equal(MIN_PBKDF2_ITERATIONS, 210000);
+  assert.equal(TRUTH_STATES.length, 9);
+
+  await assert.rejects(
+    () => encryptBoxSnapshot({ ok: true }, "secret", { iterations: 10000 }),
+    /WEAK_PBKDF2_ITERATIONS/,
+  );
+
+  const ledger = new TruthLedger();
+  ledger.record("c1", "WASM imports == 0", "VERIFIED_BY_TEST", "test/wasm-box");
+  ledger.transition("c1", "VERIFIED_BY_EXEC", "live WebAssembly.instantiate ok");
+  assert.equal(ledger.get("c1").history.length, 2);
+  assert.throws(() => ledger.record("c2", "bad", "MADE_UP_STATE"), /INVALID_TRUTH_STATE/);
+
+  const payload = { tag: "ecs-snapshot", score: 42, ledger: ledger.toJSON() };
+  const enc = await encryptBoxSnapshot(payload, "correct-horse-battery-staple");
+  const dec = await decryptBoxSnapshot(enc.bytes, "correct-horse-battery-staple");
+  assert.equal(dec.ok, true);
+  assert.deepEqual(dec.payload.tag, "ecs-snapshot");
+  assert.equal(TruthLedger.fromJSON(dec.payload.ledger).get("c1").state, "VERIFIED_BY_EXEC");
+
+  // Wrong passphrase fails closed
+  const wrongPass = await decryptBoxSnapshot(enc.base64, "wrong-passphrase");
+  assert.equal(wrongPass.ok, false);
+  assert.equal(wrongPass.code, "AES_GCM_AUTH_FAILED");
+
+  // Flip 1 byte in ciphertext -> fails outer SHA-256 check
+  const mutated = new Uint8Array(enc.bytes);
+  mutated[45] ^= 0xff;
+  const tamperedCap = await decryptBoxSnapshot(mutated, "correct-horse-battery-staple");
+  assert.equal(tamperedCap.ok, false);
+  assert.equal(tamperedCap.code, "CAPSULE_SHA256_MISMATCH");
 });

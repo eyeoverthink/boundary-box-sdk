@@ -54,10 +54,20 @@ Every claim below is paired with a deterministic test suite in `test/boundary-bo
   2. Standard ISO 15948 PNG ancillary chunks (specifically private safe-to-copy-never `bbOx`, lowercase `b` first byte + uppercase/safe-copy discipline) can embed a canonical `boundary-box/media/1` manifest containing pixel SHA-256, Boundary Box policy, `parentBoxDigest`, and an **Ed25519** signature directly inside the image binary—surviving offline transport while failing closed on any 1-byte pixel, chunk-CRC, or manifest mutation.
 - **Falsification:** Fails if standard browsers or image decoders reject the minted PNG `<img>`, if deriving a child PNG loses `parentBoxDigest` linkage, or if flipping 1 pixel byte or 1 manifest byte fails to trigger `ok: false` in `verifyMediaBoundaryBox()`.
 
+### Hypothesis H6 — Multi-Modal 3-Layer ECS Merkle Binding Links Code, Terminal, Rigidbodies, DNA, Time & Media Under One Ed25519 Root
+- **Claim:** Representing heterogenous runtime artifacts—`[ day | month | year | terminal | dna | code | time | media ]`—as domain-separated RFC 6962 leaves (`SHA-256(0x00 || key || 0x1F || value)`) aggregated across internal pairs (`SHA-256(0x01 || left || right)`) into a single Ed25519-signed Layer-3 root ensures that:
+  1. Boxed `chars` (`[A][B][C]`), packed `DWORD`s (`[A|B|C|D]`), and lossless 2-bit `ATGC` encodings (`H <= 2.0` bits/base) inside deterministic 60Hz `EcsRigidbodyArena` boundaries remain structurally invariant (`outOfBoundsCount === 0`).
+  2. Mutating any single field (e.g., 1 character in `code`, 1 base in `dna`, or 1 second in `time`) deterministically invalidates the exact Layer-1 leaf, Layer-2 branch path, and Layer-3 Ed25519 root without recomputing an external registry.
+- **Falsification:** Fails if any leaf mutation fails to pinpoint its exact `(layer1, layer2, layer2Upper, rootBroken)` path in `verifyEcsMerkleBundle()`, if 2-bit DNA roundtrip loses a byte, or if any entity escapes `EcsRigidbodyArena` walls.
+
+### Hypothesis H7 — Authenticated State Capsules & 9-State Epistemic Truth Ledgers Replace Ad-Hoc Ciphers and Binary Trust
+- **Claim:**
+  1. Replacing unauthenticated symmetric modes (e.g., raw AES-CBC) with header-bound `AES-256-GCM` (`AAD = 38B header`), `PBKDF2-HMAC-SHA256` (`iterations >= 210,000`), optional `gzip` framing, and an outer SHA-256 integrity envelope detects any 1-byte header, IV, ciphertext, or tag corruption *before* plaintext emission. Lifecycle retirement uses **cryptographic key/passphrase erasure** rather than ineffective physical multi-pass overwrites on wear-leveled flash/SSD media.
+  2. Tracking assertions through an explicit 9-state `TruthLedger` (`VERIFIED_BY_SOURCE`, `VERIFIED_BY_EXEC`, `VERIFIED_BY_TEST`, `OBSERVED`, `INFERRED`, `CLAIMED`, `NOT_YET_VERIFIED`, `CONTRADICTED`, `UNKNOWN`) prevents unverified or inferred claims from silently masquerading as executed proof.
+- **Falsification:** Fails if wrong passphrases, weak `iterations < 210,000`, or 1-byte ciphertext flips decrypt without returning `{ ok: false }`, or if `TruthLedger` accepts an unlisted epistemic state.
+
 ---
 
-## 4. Evolution Roadmap (Beyond `v1.0.0`)
+## 4. Evolution Summary (`v2.0.0`)
 
-1. **Nested Composable `bbOx` Chains:** Embed WASM filter kernels directly inside a media `bbOx` manifest so every pixel transformation carries the hashed `.wasm` capability box that produced it.
-2. **Proof-Carrying CSS & DOM Components:** Compile UI themes into `FramedBoxStruct` packets with static interval bounds over layout dimensions and colors.
-3. **Hardware-Attested Signatures:** Swap ephemeral browser WebCrypto Ed25519 keys with hardware-backed FIDO2 / KMS keys while keeping offline `bbOx` verification 100% unchanged.
+`v2.0.0` completes the standalone **3-Layer ECS Merkle Binding** and **AES-256-GCM Authenticated State Capsule + TruthLedger** primitives, powering both Tab 7 of the SDK workbench and the dedicated [`eyeoverthink/ecs-data-security-studio`](https://github.com/eyeoverthink/ecs-data-security-studio) interactive web studio.

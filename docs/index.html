@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Boundary Box SDK v1.0.0 — Multi-Layer Containment &amp; Immutable Media Workbench</title>
+  <title>Boundary Box SDK v2.0.0 — Multi-Layer Containment, 3-Layer ECS Merkle &amp; Immutable Media Workbench</title>
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <style>
     :root {
@@ -85,8 +85,8 @@
   <div class="container">
     <header>
       <div>
-        <h1>Boundary Box SDK v1.0.0 — Containment as Intrinsic Geometry</h1>
-        <div class="sub">B = (D, M, C, E, H) · Bytes · Opcodes/ASM · Real LEB128 WASM · Intervals/Structs · CSS · Immutable PNG (bbOx + Ed25519)</div>
+        <h1>Boundary Box SDK v2.0.0 — Containment as Intrinsic Geometry</h1>
+        <div class="sub">B = (D, M, C, E, H) · Bytes · Opcodes/ASM · LEB128 WASM · Intervals/Structs · CSS · PNG (bbOx + Ed25519) · 3-Layer ECS Merkle + AES-256-GCM Capsule</div>
       </div>
       <div class="controls">
         <span id="globalStatusBadge" class="pill ok">BOUNDARY VERIFIED</span>
@@ -100,6 +100,7 @@
       <button class="tab-btn" data-tab="interval">4. Interval &amp; Struct Box</button>
       <button class="tab-btn" data-tab="css">5. CSS Containment Box</button>
       <button class="tab-btn" data-tab="media">6. Immutable Media Box (PNG + bbOx)</button>
+      <button class="tab-btn" data-tab="ecs-merkle">7. ECS Merkle + Capsule &amp; Truth Ledger</button>
     </section>
 
     <div class="top-layout">
@@ -201,6 +202,29 @@ HALT</textarea>
             </div>
           </div>
         </div>
+
+        <!-- TAB 7: ECS MERKLE + CAPSULE & TRUTH LEDGER -->
+        <div id="tab-ecs-merkle" class="panel-box">
+          <div class="controls">
+            <label>ECS Mode:
+              <select id="ecsModeSelect">
+                <option value="chars">CHARS [A][B][C]</option>
+                <option value="dwords">DWORDS [A|B|C|D]</option>
+              </select>
+            </label>
+            <label>Code: <input id="ecsCodeInput" type="text" value="run(3, 4) => 25" style="min-width: 170px;" /></label>
+            <label>Terminal: <input id="ecsTerminalInput" type="text" value=":> SHA OK | ED-FX" style="min-width: 165px;" /></label>
+            <label>Passphrase: <input id="ecsPassphraseInput" type="text" value="sva-capsule-secret-v2" style="min-width: 160px;" /></label>
+          </div>
+          <div class="controls">
+            <button id="btnEcsSeal" class="good">Seal 3-Layer Merkle Tree (Ed25519)</button>
+            <button id="btnEcsTamperDna" class="danger">Tamper DNA Leaf (BREAK)</button>
+            <button id="btnEcsEncrypt" class="primary">Encrypt Capsule (AES-256-GCM)</button>
+            <button id="btnEcsDecrypt">Decrypt Capsule</button>
+            <button id="btnEcsWrongPass" class="danger">Test Wrong Passphrase (BLOCK)</button>
+          </div>
+          <pre id="ecsMerkleOutput" style="max-height: 290px;"></pre>
+        </div>
       </section>
 
       <section>
@@ -211,7 +235,7 @@ HALT</textarea>
     </div>
 
     <footer>
-      eyeoverthink/boundary-box-sdk v1.0.0 · Apache-2.0 · Zero runtime dependencies · Zero external network calls
+      eyeoverthink/boundary-box-sdk v2.0.0 · Apache-2.0 · Zero runtime dependencies · Zero external network calls
     </footer>
   </div>
 
@@ -239,6 +263,15 @@ HALT</textarea>
       createMediaBoundaryBox,
       verifyMediaBoundaryBox,
       deriveChildMediaBox,
+      packCharsAndDwords,
+      EcsRigidbodyArena,
+      encodeBytesToDna2Bit,
+      analyzeDna,
+      sealEcsMerkleBundle,
+      verifyEcsMerkleBundle,
+      encryptBoxSnapshot,
+      decryptBoxSnapshot,
+      TruthLedger,
     } from "./lib/index.js";
 
     const globalBadge = document.getElementById("globalStatusBadge");
@@ -544,10 +577,159 @@ HALT</textarea>
       URL.revokeObjectURL(url);
     });
 
+    // --- TAB 7: ECS MERKLE + CAPSULE & TRUTH LEDGER ---
+    let activeEcsBundle = null;
+    let activeCapsuleBase64 = null;
+    const ecsLedger = new TruthLedger();
+
+    function buildTab7Leaves() {
+      const codeVal = document.getElementById("ecsCodeInput").value;
+      const termVal = document.getElementById("ecsTerminalInput").value;
+      const mode = document.getElementById("ecsModeSelect").value;
+      const packed = packCharsAndDwords(codeVal);
+      const arena = new EcsRigidbodyArena({ mode, text: codeVal, width: 320, height: 180 });
+      for (let i = 0; i < 60; i++) arena.step(1 / 60);
+      const dnaSeq = encodeBytesToDna2Bit(codeVal);
+      const dnaStats = analyzeDna(dnaSeq);
+      const now = new Date();
+      return {
+        mode,
+        packedSummary: { byteLength: packed.byteLength, chars: packed.chars.length, dwords: packed.dwords.length },
+        arenaStats: arena.stats(),
+        dnaStats,
+        leaves: {
+          day: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][now.getDay()],
+          month: String(now.getMonth() + 1).padStart(2, "0"),
+          year: String(now.getFullYear()),
+          terminal: termVal,
+          dna: dnaSeq,
+          code: codeVal,
+          time: now.toTimeString().slice(0, 8),
+          media: activePngBytes ? `png:${activePngBytes.length}B` : "synthetic:0B",
+        },
+      };
+    }
+
+    async function sealEcsMerkleUI() {
+      const ctxData = buildTab7Leaves();
+      activeEcsBundle = await sealEcsMerkleBundle(ctxData.leaves);
+      const ver = await verifyEcsMerkleBundle(activeEcsBundle);
+      ecsLedger.record("merkle-root", "3-Layer RFC 6962 Merkle Root + Ed25519", ver.ok ? "VERIFIED_BY_EXEC" : "CONTRADICTED", activeEcsBundle.rootHex.slice(0, 24));
+      ecsLedger.record("ecs-arena", "Deterministic 60Hz Char/DWORD Wall Bounds", ctxData.arenaStats.outOfBoundsCount === 0 ? "VERIFIED_BY_EXEC" : "CONTRADICTED", `outOfBounds=${ctxData.arenaStats.outOfBoundsCount}`);
+      ecsLedger.record("dna-codec", "Lossless 2-Bit DNA Codec (H <= 2.0)", ctxData.dnaStats.shannonEntropyBits <= 2.0 ? "VERIFIED_BY_TEST" : "CONTRADICTED", `H=${ctxData.dnaStats.shannonEntropyBits}`);
+      document.getElementById("ecsMerkleOutput").textContent = JSON.stringify(
+        {
+          status: ver.ok ? "VALID" : "INVALID",
+          rootHex: activeEcsBundle.rootHex,
+          edFxTag: activeEcsBundle.edFxTag,
+          signatureValid: ver.signatureValid,
+          rootMatch: ver.rootMatch,
+          brokenLayers: { l1: ver.brokenLayer1, l2: ver.brokenLayer2, u2: ver.brokenLayer2Upper },
+          packed: ctxData.packedSummary,
+          arena: ctxData.arenaStats,
+          dna: { lengthBases: ctxData.dnaStats.length, gcPercent: ctxData.dnaStats.gcPercent, shannonEntropyBits: ctxData.dnaStats.shannonEntropyBits, tmWallaceC: ctxData.dnaStats.tmWallaceC },
+          truthLedgerSummary: ecsLedger.summary().counts,
+        },
+        null,
+        2,
+      );
+      drawBoxDiagram(
+        "Layer 7: 3-Layer ECS Merkle + Ed25519",
+        ver.ok,
+        "[DAY|Month|Year|Term|DNA|Code|Time|Media]",
+        `Root=${activeEcsBundle.rootHex.slice(0, 18)}... (${activeEcsBundle.edFxTag})`,
+        `PASS: ${ctxData.arenaStats.entityCount} ${ctxData.mode}, outOfBounds=${ctxData.arenaStats.outOfBoundsCount}`,
+      );
+    }
+
+    async function tamperDnaLeafUI() {
+      if (!activeEcsBundle) await sealEcsMerkleUI();
+      const mutatedLeaves = { ...activeEcsBundle.leavesInput, dna: activeEcsBundle.leavesInput.dna + "TTTT" };
+      const ver = await verifyEcsMerkleBundle(activeEcsBundle, mutatedLeaves);
+      ecsLedger.transition("merkle-root", "CONTRADICTED", `Tampered leaves: ${ver.tamperedKeys.join(",")}`);
+      document.getElementById("ecsMerkleOutput").textContent = JSON.stringify(
+        {
+          status: ver.ok ? "VALID" : "BLOCKED / TAMPER DETECTED",
+          tamperedKeys: ver.tamperedKeys,
+          brokenLayer1: ver.brokenLayer1,
+          brokenLayer2: ver.brokenLayer2,
+          brokenLayer2Upper: ver.brokenLayer2Upper,
+          rootBroken: ver.rootBroken,
+          signatureValid: ver.signatureValid,
+          rootMatch: ver.rootMatch,
+          truthLedgerSummary: ecsLedger.summary().counts,
+        },
+        null,
+        2,
+      );
+      drawBoxDiagram(
+        "Layer 7: 3-Layer ECS Merkle Tamper",
+        false,
+        "RFC 6962 Leaf -> Layer2 -> Root Diff",
+        `TAMPERED LEAF: ${ver.tamperedKeys.join(", ")}`,
+        `L1=[${ver.brokenLayer1}] L2=[${ver.brokenLayer2}] U=[${ver.brokenLayer2Upper}]`,
+      );
+    }
+
+    async function encryptCapsuleUI() {
+      if (!activeEcsBundle) await sealEcsMerkleUI();
+      const pass = document.getElementById("ecsPassphraseInput").value;
+      const capsule = await encryptBoxSnapshot({ merkle: activeEcsBundle, ledger: ecsLedger.toJSON() }, pass);
+      activeCapsuleBase64 = capsule.base64;
+      ecsLedger.record("capsule-aes", "PBKDF2 >= 210k + AES-256-GCM Capsule", "VERIFIED_BY_EXEC", `bytes=${capsule.totalBytes}, gzip=${capsule.gzipped}`);
+      document.getElementById("ecsMerkleOutput").textContent = JSON.stringify(
+        {
+          status: "ENCRYPTED CAPSULE READY",
+          iterations: capsule.iterations,
+          gzipped: capsule.gzipped,
+          plaintextBytes: capsule.plaintextBytes,
+          totalBytes: capsule.totalBytes,
+          sha256Hex: capsule.sha256Hex,
+          base64Preview: activeCapsuleBase64.slice(0, 64) + "...",
+          truthLedgerSummary: ecsLedger.summary().counts,
+        },
+        null,
+        2,
+      );
+      drawBoxDiagram("Layer 7: AES-256-GCM Capsule", true, `PBKDF2(${capsule.iterations}) + AAD`, `BENC v2 (${capsule.totalBytes} B)`, `SHA-256=${capsule.sha256Hex.slice(0, 16)}...`);
+    }
+
+    async function decryptCapsuleUI(overridePass = null) {
+      if (!activeCapsuleBase64) await encryptCapsuleUI();
+      const pass = overridePass ?? document.getElementById("ecsPassphraseInput").value;
+      const res = await decryptBoxSnapshot(activeCapsuleBase64, pass);
+      document.getElementById("ecsMerkleOutput").textContent = JSON.stringify(
+        {
+          status: res.ok ? "DECRYPTED & VERIFIED" : "BLOCKED / AUTH FAILED",
+          ok: res.ok,
+          code: res.code || "OK",
+          error: res.error || null,
+          metadata: res.metadata || null,
+          restoredRootHex: res.payload?.merkle?.rootHex || null,
+        },
+        null,
+        2,
+      );
+      drawBoxDiagram(
+        "Layer 7: Capsule Verification",
+        res.ok,
+        "AES-256-GCM + Trailing SHA-256",
+        res.ok ? "PASS: Capsule authenticated & restored" : `BLOCKED: ${res.code}`,
+        res.ok ? `root=${res.payload.merkle.rootHex.slice(0, 14)}...` : res.error,
+      );
+    }
+
+    document.getElementById("btnEcsSeal").addEventListener("click", sealEcsMerkleUI);
+    document.getElementById("btnEcsTamperDna").addEventListener("click", tamperDnaLeafUI);
+    document.getElementById("btnEcsEncrypt").addEventListener("click", encryptCapsuleUI);
+    document.getElementById("btnEcsDecrypt").addEventListener("click", () => decryptCapsuleUI(null));
+    document.getElementById("btnEcsWrongPass").addEventListener("click", () => decryptCapsuleUI("wrong-passphrase-999"));
+
     // Initial render
     renderByteGrid();
     runByteAudit();
     mintMediaUI();
+    sealEcsMerkleUI();
   </script>
 </body>
 </html>
