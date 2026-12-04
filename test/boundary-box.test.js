@@ -49,8 +49,10 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-test("Package parity: src/*.js and docs/lib/*.js are byte-identical", () => {
+test("Package parity: src/*.js and docs/lib/*.js are byte-identical", (t) => {
   assert.equal(VERSION, "2.0.0");
+  const docsDir = path.join(__dirname, "../docs/lib");
+  if (!fs.existsSync(docsDir)) { t.skip("docs/ not included in published npm tarball"); return; }
   const files = [
     "index.js",
     "byte-char-box.js",
@@ -64,7 +66,7 @@ test("Package parity: src/*.js and docs/lib/*.js are byte-identical", () => {
   ];
   for (const f of files) {
     const a = fs.readFileSync(path.join(__dirname, "../src", f), "utf8");
-    const b = fs.readFileSync(path.join(__dirname, "../docs/lib", f), "utf8");
+    const b = fs.readFileSync(path.join(docsDir, f), "utf8");
     assert.equal(a, b, `Mismatch between src/${f} and docs/lib/${f}`);
   }
 });
