@@ -48,6 +48,21 @@ function readUleb(bytes, offset) {
   throw new Error("Truncated LEB128 integer");
 }
 
+// Reads WebAssembly `limits` (memory or table): flags byte, min, optional max. Bit 0 = has max,
+// bit 1 = shared, bit 2 = 64-bit index (memory64).
+function readLimits(bytes, p) {
+  const flags = bytes[p++];
+  const minRead = readUleb(bytes, p);
+  p = minRead.next;
+  let max = null;
+  if ((flags & 1) !== 0) {
+    const maxRead = readUleb(bytes, p);
+    max = maxRead.value;
+    p = maxRead.next;
+  }
+  return { flags, min: minRead.value, max, next: p };
+}
+
 function encodeVec(items) {
   return [...encodeUleb(items.length), ...items.flat()];
 }
@@ -338,24 +353,34 @@ export function inspectWasmBinary(rawBytes) {
         const field = decoder.decode(bytes.slice(fldLen.next, fldLen.next + fldLen.value));
         p = fldLen.next + fldLen.value;
         const kind = bytes[p++];
-        const sig = readUleb(bytes, p);
-        p = sig.next;
+        // Each import kind has its own descriptor shape; reading one LEB for all of them mis-parsed every
+        // import after a table, memory or global import, and never saw an imported memory's limits.
+        if (kind === 0x00) {
+          p = readUleb(bytes, p).next; // function: type index
+        } else if (kind === 0x01) {
+          p += 1; // table: reftype
+          p = readLimits(bytes, p).next;
+        } else if (kind === 0x02) {
+          const lim = readLimits(bytes, p);
+          p = lim.next;
+          memoryLimits.push({ initialPages: lim.min, maxPages: lim.max, imported: true, flags: lim.flags });
+        } else if (kind === 0x03) {
+          p += 2; // global: valtype + mutability
+        } else if (kind === 0x04) {
+          p += 1; // tag: attribute
+          p = readUleb(bytes, p).next;
+        } else {
+          throw new Error(`Unknown WASM import kind 0x${kind.toString(16)}`);
+        }
         imports.push({ module: mod, field, kind });
       }
     } else if (id === 5) {
       const cnt = readUleb(bytes, offset);
       let p = cnt.next;
       for (let i = 0; i < cnt.value && p < end; i++) {
-        const flags = bytes[p++];
-        const minRead = readUleb(bytes, p);
-        p = minRead.next;
-        let max = null;
-        if ((flags & 1) !== 0) {
-          const maxRead = readUleb(bytes, p);
-          max = maxRead.value;
-          p = maxRead.next;
-        }
-        memoryLimits.push({ initialPages: minRead.value, maxPages: max });
+        const lim = readLimits(bytes, p);
+        p = lim.next;
+        memoryLimits.push({ initialPages: lim.min, maxPages: lim.max, imported: false, flags: lim.flags });
       }
     } else if (id === 7) {
       const cnt = readUleb(bytes, offset);
@@ -399,6 +424,16 @@ export function verifyWasmBox(rawBytes, policy = {}) {
   const info = inspectWasmBinary(rawBytes);
   const violations = [];
 
+  // The section walk does not decode function bodies; let the engine's own validator do that, so a module
+  // that would not compile is never reported as ok.
+  const bytesForValidate = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+  if (typeof WebAssembly !== "undefined" && !WebAssembly.validate(bytesForValidate)) {
+    violations.push({
+      code: "INVALID_WASM_MODULE",
+      message: "WebAssembly.validate rejected the module (malformed code or types)",
+    });
+  }
+
   if (info.imports.length > maxImports) {
     violations.push({
       code: "FORBIDDEN_WASM_IMPORT",
@@ -406,7 +441,15 @@ export function verifyWasmBox(rawBytes, policy = {}) {
     });
   }
   for (const mem of info.memoryLimits) {
-    const bound = mem.maxPages ?? mem.initialPages;
+    // A memory without a declared maximum can grow without limit at run time (memory.grow), so it cannot be
+    // inside a page ceiling.
+    if (mem.maxPages === null) {
+      violations.push({
+        code: "MEMORY_MAX_REQUIRED",
+        message: `${mem.imported ? "Imported memory" : "Memory"} declares no maximum; it can grow past maxMemoryPages=${maxMemoryPages}`,
+      });
+    }
+    const bound = mem.maxPages ?? Infinity;
     if (mem.initialPages > maxMemoryPages || bound > maxMemoryPages) {
       violations.push({
         code: "MEMORY_PAGE_OVERFLOW",
@@ -473,12 +516,13 @@ export function injectForbiddenImportWasm(expr = "x * 2") {
 }
 
 export async function instantiateBoxedWasm(rawBytes, policy = {}, importObject = {}) {
-  const verification = verifyWasmBox(rawBytes, policy);
+  // Verify and instantiate the same private copy of the bytes.
+  const bytes = rawBytes instanceof Uint8Array ? rawBytes.slice() : new Uint8Array(rawBytes).slice();
+  const verification = verifyWasmBox(bytes, policy);
   if (!verification.ok) {
     const first = verification.violations[0];
     throw new Error(`WASM_BOX_REJECTED (${first.code}): ${first.message}`);
   }
-  const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
   const instantiated = await WebAssembly.instantiate(bytes, importObject);
   return {
     verification,

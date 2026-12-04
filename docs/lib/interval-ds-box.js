@@ -14,6 +14,27 @@ export class IntervalViolationError extends Error {
   }
 }
 
+// Outward rounding: every arithmetic result is computed once in round-to-nearest, so the exact value can lie up
+// to half an ulp on either side. Widening the bounds by one ulp in each direction keeps the exact result inside.
+const F64 = new Float64Array(1);
+const I64 = new BigInt64Array(F64.buffer);
+
+export function nextUp(x) {
+  if (Number.isNaN(x) || x === Infinity) return x;
+  if (x === 0) return Number.MIN_VALUE;
+  F64[0] = x;
+  I64[0] += x > 0 ? 1n : -1n;
+  return F64[0];
+}
+
+export function nextDown(x) {
+  return -nextUp(-x);
+}
+
+function outward(lo, hi) {
+  return new IntervalBox(nextDown(lo), nextUp(hi));
+}
+
 export class IntervalBox {
   constructor(lo, hi) {
     if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo > hi) {
@@ -32,11 +53,11 @@ export class IntervalBox {
   }
 
   add(other) {
-    return new IntervalBox(this.lo + other.lo, this.hi + other.hi);
+    return outward(this.lo + other.lo, this.hi + other.hi);
   }
 
   sub(other) {
-    return new IntervalBox(this.lo - other.hi, this.hi - other.lo);
+    return outward(this.lo - other.hi, this.hi - other.lo);
   }
 
   neg() {
@@ -50,7 +71,7 @@ export class IntervalBox {
       this.hi * other.lo,
       this.hi * other.hi,
     ];
-    return new IntervalBox(Math.min(...prods), Math.max(...prods));
+    return outward(Math.min(...prods), Math.max(...prods));
   }
 
   div(other) {
@@ -66,7 +87,7 @@ export class IntervalBox {
       this.hi / other.lo,
       this.hi / other.hi,
     ];
-    return new IntervalBox(Math.min(...quots), Math.max(...quots));
+    return outward(Math.min(...quots), Math.max(...quots));
   }
 
   abs() {
@@ -82,7 +103,7 @@ export class IntervalBox {
         `sqrt domain interval [${this.lo}, ${this.hi}] enters negative values`,
       );
     }
-    return new IntervalBox(Math.sqrt(this.lo), Math.sqrt(this.hi));
+    return new IntervalBox(Math.max(0, nextDown(Math.sqrt(this.lo))), nextUp(Math.sqrt(this.hi)));
   }
 
   min(other) {
@@ -143,10 +164,29 @@ async function sha256Bytes(uint8) {
   return new Uint8Array(digest);
 }
 
+async function hmacSha256(keyBytes, data) {
+  const key = await globalThis.crypto.subtle.importKey(
+    "raw",
+    typeof keyBytes === "string" ? new TextEncoder().encode(keyBytes) : keyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return new Uint8Array(await globalThis.crypto.subtle.sign("HMAC", key, data));
+}
+
+async function footerFor(body, hmacKey) {
+  return hmacKey != null ? hmacSha256(hmacKey, body) : sha256Bytes(body);
+}
+
 /**
- * Encode a length-prefixed immutable binary structure with SHA-256 integrity footer.
+ * Encode a length-prefixed immutable binary structure with a 32-byte footer.
+ *
+ * Without `options.hmacKey` the footer is a plain SHA-256 of the body: it detects accidental corruption only,
+ * because anyone who edits the body can recompute it. With `options.hmacKey` (string or bytes) the footer is
+ * HMAC-SHA-256, and only holders of the key can produce a record that `verifyFramedBox` accepts.
  */
-export async function encodeFramedBox(fieldsObject) {
+export async function encodeFramedBox(fieldsObject, options = {}) {
   const entries = Object.entries(fieldsObject);
   const enc = new TextEncoder();
   const chunks = [];
@@ -178,7 +218,7 @@ export async function encodeFramedBox(fieldsObject) {
     body.set(c, pos);
     pos += c.length;
   }
-  const digest = await sha256Bytes(body);
+  const digest = await footerFor(body, options.hmacKey);
   const full = new Uint8Array(bodyLen + 32);
   full.set(body, 0);
   full.set(digest, bodyLen);
@@ -211,7 +251,9 @@ export function decodeFramedBox(rawBytes) {
     if (pos + vLen > bodyEnd) throw new Error("Corrupted FBOX value bounds");
     const val = JSON.parse(dec.decode(bytes.slice(pos, pos + vLen)));
     pos += vLen;
-    fields[key] = val;
+    if (Object.prototype.hasOwnProperty.call(fields, key)) throw new Error(`Duplicate FBOX field '${key}'`);
+    // defineProperty, not assignment: `fields["__proto__"] = v` would replace the object's prototype.
+    Object.defineProperty(fields, key, { value: val, enumerable: true, writable: true, configurable: true });
   }
   if (pos !== bodyEnd) throw new Error("Trailing unframed bytes before SHA-256 footer");
 
@@ -224,18 +266,23 @@ export function decodeFramedBox(rawBytes) {
   };
 }
 
-export async function verifyFramedBox(rawBytes, invariantFn = null) {
+/**
+ * Verifies a framed record. `options.hmacKey` must match the key used to encode it; `authenticated` is true
+ * only then. Without a key the check is an unkeyed checksum (`authenticated: false`).
+ */
+export async function verifyFramedBox(rawBytes, invariantFn = null, options = {}) {
+  const authenticated = options.hmacKey != null;
   try {
     const decoded = decodeFramedBox(rawBytes);
-    const recomputed = await sha256Bytes(decoded.bodyBytes);
+    const recomputed = await footerFor(decoded.bodyBytes, options.hmacKey);
     const recomputedHex = Array.from(recomputed, (b) => b.toString(16).padStart(2, "0")).join("");
     if (recomputedHex !== decoded.footerSha256Hex) {
-      return { ok: false, code: "SHA256_MISMATCH", decoded };
+      return { ok: false, code: authenticated ? "HMAC_MISMATCH" : "SHA256_MISMATCH", authenticated: false, decoded };
     }
     if (invariantFn && !invariantFn(decoded.fields)) {
-      return { ok: false, code: "INVARIANT_VIOLATED", decoded };
+      return { ok: false, code: "INVARIANT_VIOLATED", authenticated, decoded };
     }
-    return { ok: true, code: "VALID", decoded };
+    return { ok: true, code: "VALID", authenticated, decoded };
   } catch (err) {
     return { ok: false, code: "FRAME_DECODE_ERROR", error: err.message };
   }

@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isSmallOrderKey, ed25519PublicKeyHex, trustedEd25519Keys } from "./ed25519-trust.js";
+
 const PNG_MAGIC = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const CRC32_TABLE = (() => {
@@ -86,11 +88,12 @@ function encodeZlibStored(rawBytes) {
   return out;
 }
 
-async function decodeZlib(zlibBytes) {
+async function decodeZlib(zlibBytes, maxOutputBytes = Infinity) {
   // Fast zero-dep stored-block decoder
   if (zlibBytes.length >= 7 && (zlibBytes[0] & 0x0f) === 8 && (zlibBytes[2] & 0x06) === 0) {
     try {
       const parts = [];
+      let storedTotal = 0;
       let pos = 2;
       let isFinal = false;
       while (!isFinal && pos + 5 <= zlibBytes.length - 4) {
@@ -106,6 +109,8 @@ async function decodeZlib(zlibBytes) {
         }
         parts.push(zlibBytes.slice(pos, pos + len));
         pos += len;
+        storedTotal += len;
+        if (storedTotal > maxOutputBytes) throw new Error(`Decompressed IDAT exceeds ${maxOutputBytes} bytes`);
       }
       if (isFinal && pos === zlibBytes.length - 4) {
         const total = parts.reduce((s, p) => s + p.length, 0);
@@ -128,12 +133,32 @@ async function decodeZlib(zlibBytes) {
 
   // Fallback to Web Platform / Node DecompressionStream("deflate") if compressed by external PNG encoder
   if (typeof DecompressionStream !== "undefined") {
+    // Read incrementally and stop as soon as the output exceeds what the image dimensions allow, so a small
+    // file cannot force a huge inflation (decompression bomb).
     const ds = new DecompressionStream("deflate");
     const writer = ds.writable.getWriter();
-    writer.write(zlibBytes);
-    writer.close();
-    const buf = await new Response(ds.readable).arrayBuffer();
-    return new Uint8Array(buf);
+    writer.write(zlibBytes).catch(() => {});
+    writer.close().catch(() => {});
+    const reader = ds.readable.getReader();
+    const parts = [];
+    let total = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > maxOutputBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Decompressed IDAT exceeds ${maxOutputBytes} bytes`);
+      }
+      parts.push(value);
+    }
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const p of parts) {
+      out.set(p, off);
+      off += p.length;
+    }
+    return out;
   }
   throw new Error("Unsupported compressed IDAT stream");
 }
@@ -249,7 +274,7 @@ export function parsePngChunks(rawBytes) {
     if (type === "IEND") break;
   }
 
-  return { chunks, allCrcValid };
+  return { chunks, allCrcValid, trailingBytes: bytes.length - pos };
 }
 
 async function sha256Hex(uint8) {
@@ -345,7 +370,30 @@ export async function createMediaBoundaryBox({
   };
 }
 
-export async function verifyMediaBoundaryBox(rawBytes, expectedPublicKeyJwk = null) {
+// Chunks a Media Boundary Box may contain. Anything else (tEXt, iTXt, …) is not covered by the signature.
+const MEDIA_BOX_CHUNKS = new Set(["IHDR", "IDAT", "bbOx", "IEND"]);
+const DEFAULT_MAX_PIXELS = 4096 * 4096;
+
+function mediaVerifyOptions(arg) {
+  if (arg && typeof arg === "object" && !Array.isArray(arg) && !("kty" in arg)) return arg;
+  return { expectedPublicKeys: arg };
+}
+
+/**
+ * Verifies a Media Boundary Box PNG.
+ *
+ * Second argument: the public key(s) the CALLER trusts — a JWK, a 64-hex raw key, an SPKI base64 string, or an
+ * array of these — or an options object `{ expectedPublicKeys, maxPixels }`.
+ *
+ * `integrityOk`: the file is internally consistent (CRCs, exact chunk layout, no data after IEND, pixels match
+ * the signed hash, signature valid under the key in the file, key not small-order).
+ * `trusted`: that key is one of the caller's keys.
+ * `ok` = integrityOk && trusted. With no expected key, `ok` is false and `violations` contains NO_TRUSTED_KEY:
+ * anyone can make a self-signed file.
+ */
+export async function verifyMediaBoundaryBox(rawBytes, expectedKeysOrOptions = null) {
+  const options = mediaVerifyOptions(expectedKeysOrOptions);
+  const maxPixels = options.maxPixels ?? DEFAULT_MAX_PIXELS;
   const violations = [];
   let parsed;
   try {
@@ -353,11 +401,14 @@ export async function verifyMediaBoundaryBox(rawBytes, expectedPublicKeyJwk = nu
   } catch (err) {
     return {
       ok: false,
+      integrityOk: false,
+      trusted: false,
       crcValid: false,
       payloadHashMatch: false,
       signatureValid: false,
       manifest: null,
       boxDigest: null,
+      publicKeyHex: null,
       violations: [`PNG_PARSE_ERROR: ${err.message}`],
     };
   }
@@ -368,11 +419,20 @@ export async function verifyMediaBoundaryBox(rawBytes, expectedPublicKeyJwk = nu
     violations.push(`CHUNK_CRC32_MISMATCH: ${bad.join(", ")}`);
   }
 
+  // Structure: everything outside the signed pixels must be absent, so nothing unsigned can ride along.
+  if (parsed.trailingBytes !== 0) violations.push(`DATA_AFTER_IEND: ${parsed.trailingBytes} byte(s)`);
+  if (!parsed.chunks.length || parsed.chunks[parsed.chunks.length - 1].type !== "IEND") violations.push("MISSING_IEND");
+  const unsigned = parsed.chunks.filter((c) => !MEDIA_BOX_CHUNKS.has(c.type)).map((c) => c.type);
+  if (unsigned.length) violations.push(`UNSIGNED_CHUNK: ${unsigned.join(", ")}`);
+  if (parsed.chunks.filter((c) => c.type === "bbOx").length > 1) violations.push("DUPLICATE_BBOX_CHUNK");
+  if (parsed.chunks.filter((c) => c.type === "IHDR").length > 1) violations.push("DUPLICATE_IHDR_CHUNK");
+
   const ihdr = parsed.chunks.find((c) => c.type === "IHDR");
   const bbOx = parsed.chunks.find((c) => c.type === "bbOx");
   const idats = parsed.chunks.filter((c) => c.type === "IDAT");
 
   if (!ihdr || ihdr.data.length !== 13) violations.push("MISSING_OR_INVALID_IHDR");
+  else if (parsed.chunks[0] !== ihdr) violations.push("IHDR_NOT_FIRST");
   if (!bbOx) violations.push("MISSING_BBOX_CHUNK");
   if (!idats.length) violations.push("MISSING_IDAT_CHUNKS");
 
@@ -380,6 +440,7 @@ export async function verifyMediaBoundaryBox(rawBytes, expectedPublicKeyJwk = nu
   let signatureValid = false;
   let payloadHashMatch = false;
   let boxDigest = null;
+  let publicKeyHex = null;
 
   if (bbOx) {
     try {
@@ -396,24 +457,30 @@ export async function verifyMediaBoundaryBox(rawBytes, expectedPublicKeyJwk = nu
       violations.push("BOX_DIGEST_MISMATCH");
     }
 
-    const jwkToUse = expectedPublicKeyJwk || manifest.publicKeyJwk;
-    try {
-      const pubKey = await globalThis.crypto.subtle.importKey(
-        "jwk",
-        jwkToUse,
-        { name: "Ed25519" },
-        true,
-        ["verify"],
-      );
-      signatureValid = await globalThis.crypto.subtle.verify(
-        { name: "Ed25519" },
-        pubKey,
-        fromBase64Url(manifest.signatureB64u || ""),
-        payloadBytes,
-      );
-      if (!signatureValid) violations.push("ED25519_SIGNATURE_INVALID");
-    } catch (err) {
-      violations.push(`ED25519_VERIFY_ERROR: ${err.message}`);
+    publicKeyHex = ed25519PublicKeyHex(manifest.publicKeyJwk);
+    if (!publicKeyHex) {
+      violations.push("INVALID_PUBLIC_KEY");
+    } else if (isSmallOrderKey(publicKeyHex)) {
+      violations.push("SMALL_ORDER_PUBLIC_KEY");
+    } else {
+      try {
+        const pubKey = await globalThis.crypto.subtle.importKey(
+          "jwk",
+          { kty: "OKP", crv: "Ed25519", x: manifest.publicKeyJwk.x },
+          { name: "Ed25519" },
+          true,
+          ["verify"],
+        );
+        signatureValid = await globalThis.crypto.subtle.verify(
+          { name: "Ed25519" },
+          pubKey,
+          fromBase64Url(manifest.signatureB64u || ""),
+          payloadBytes,
+        );
+        if (!signatureValid) violations.push("ED25519_SIGNATURE_INVALID");
+      } catch (err) {
+        violations.push(`ED25519_VERIFY_ERROR: ${err.message}`);
+      }
     }
   }
 
@@ -422,6 +489,13 @@ export async function verifyMediaBoundaryBox(rawBytes, expectedPublicKeyJwk = nu
       const ihdrView = new DataView(ihdr.data.buffer, ihdr.data.byteOffset, 13);
       const width = ihdrView.getUint32(0, false);
       const height = ihdrView.getUint32(4, false);
+      // Only 8-bit RGBA, compression 0, filter method 0, no interlace is produced or decoded here.
+      if (ihdr.data[8] !== 8 || ihdr.data[9] !== 6 || ihdr.data[10] !== 0 || ihdr.data[11] !== 0 || ihdr.data[12] !== 0) {
+        throw new Error(`Unsupported IHDR format bytes ${Array.from(ihdr.data.slice(8)).join(",")}`);
+      }
+      if (width < 1 || height < 1 || width * height > maxPixels) {
+        throw new Error(`Image ${width}x${height} outside the allowed size (maxPixels=${maxPixels})`);
+      }
 
       const idatTotal = idats.reduce((s, c) => s + c.data.length, 0);
       const compressed = new Uint8Array(idatTotal);
@@ -431,7 +505,7 @@ export async function verifyMediaBoundaryBox(rawBytes, expectedPublicKeyJwk = nu
         pos += c.data.length;
       }
 
-      const scanlines = await decodeZlib(compressed);
+      const scanlines = await decodeZlib(compressed, height * (1 + width * 4));
       const pixels = reconstructScanlines(scanlines, width, height);
       const pixelInput = new Uint8Array(8 + pixels.length);
       const pView = new DataView(pixelInput.buffer);
@@ -450,21 +524,40 @@ export async function verifyMediaBoundaryBox(rawBytes, expectedPublicKeyJwk = nu
     }
   }
 
+  const integrityOk = crcValid && payloadHashMatch && signatureValid && violations.length === 0;
+
+  const keys = trustedEd25519Keys(options.expectedPublicKeys);
+  let trusted = false;
+  if (keys === null) violations.push("NO_TRUSTED_KEY: pass the expected public key(s); the key in the file proves nothing");
+  else if (!publicKeyHex || !keys.has(publicKeyHex)) violations.push("UNTRUSTED_PUBLIC_KEY");
+  else trusted = signatureValid;
+
   return {
-    ok: crcValid && payloadHashMatch && signatureValid && violations.length === 0,
+    ok: integrityOk && trusted,
+    integrityOk,
+    trusted,
     crcValid,
     payloadHashMatch,
     signatureValid,
     manifest,
     boxDigest,
+    publicKeyHex,
     chunks: parsed.chunks.map((c) => ({ type: c.type, length: c.length, crcOk: c.crcOk })),
     violations,
   };
 }
 
+/**
+ * Creates a child box whose payload links to the parent's box digest.
+ * `childOptions.expectedParentPublicKeys`: when given, the parent must verify as trusted under those keys;
+ * otherwise only the parent's integrity is required (the lineage link is a hash, not a trust statement).
+ */
 export async function deriveChildMediaBox(parentPngBytes, childOptions = {}) {
-  const parentCheck = await verifyMediaBoundaryBox(parentPngBytes);
-  if (!parentCheck.ok) {
+  const parentCheck = await verifyMediaBoundaryBox(parentPngBytes, {
+    expectedPublicKeys: childOptions.expectedParentPublicKeys ?? null,
+  });
+  const parentAccepted = childOptions.expectedParentPublicKeys != null ? parentCheck.ok : parentCheck.integrityOk;
+  if (!parentAccepted) {
     throw new Error(`Cannot derive child from invalid parent Media Boundary Box: ${parentCheck.violations.join("; ")}`);
   }
 
@@ -478,8 +571,8 @@ export async function deriveChildMediaBox(parentPngBytes, childOptions = {}) {
     rgba,
     policyBox: childOptions.policyBox ?? parentCheck.manifest.payload.policyBox,
     metadata: {
-      derivedFrom: parentCheck.manifest.metadata?.label || "parent-media-box",
-      generation: (parentCheck.manifest.metadata?.generation ?? 0) + 1,
+      derivedFrom: parentCheck.manifest.payload.metadata?.label || "parent-media-box",
+      generation: (parentCheck.manifest.payload.metadata?.generation ?? 0) + 1,
       ...(childOptions.metadata || {}),
     },
     parentBoxDigest: parentCheck.boxDigest,

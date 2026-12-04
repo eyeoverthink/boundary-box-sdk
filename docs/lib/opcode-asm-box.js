@@ -128,17 +128,52 @@ export function verifyAsmBox(program, policy = {}) {
   const violations = [];
   const len = instructions.length;
 
-  for (const ins of instructions) {
-    if (!allowedOpcodes.contains(ins.byte)) {
+  for (let i = 0; i < instructions.length; i++) {
+    const ins = instructions[i];
+    // The capability check must look at what the VM will execute: `ins.op`. `ins.byte` is only a label; a
+    // program written by hand could say {op:"M_STORE", byte:0x00} and the old check read the byte (NOP).
+    const spec = ins && typeof ins.op === "string" && Object.prototype.hasOwnProperty.call(BOX_OPCODES, ins.op)
+      ? BOX_OPCODES[ins.op]
+      : null;
+    if (!spec) {
       violations.push({
-        pc: ins.pc,
+        pc: i,
+        code: "UNKNOWN_OPCODE",
+        message: `Unknown opcode ${JSON.stringify(ins && ins.op)} at index ${i}`,
+      });
+      continue;
+    }
+    if (ins.pc !== undefined && ins.pc !== i) {
+      violations.push({
+        pc: i,
+        code: "PC_MISMATCH",
+        message: `Instruction at index ${i} claims pc=${ins.pc}`,
+      });
+    }
+    if (ins.byte !== undefined && ins.byte !== spec.byte) {
+      violations.push({
+        pc: i,
+        code: "OPCODE_BYTE_MISMATCH",
+        message: `${ins.op} carries byte 0x${Number(ins.byte).toString(16)} but executes as 0x${spec.byte.toString(16)}`,
+      });
+    }
+    if (!allowedOpcodes.contains(spec.byte)) {
+      violations.push({
+        pc: i,
         code: "OPCODE_CAPABILITY_DENIED",
-        message: `${ins.op} (0x${ins.byte.toString(16).toUpperCase().padStart(2, "0")}) denied by ${allowedOpcodes.name}`,
+        message: `${ins.op} (0x${spec.byte.toString(16).toUpperCase().padStart(2, "0")}) denied by ${allowedOpcodes.name}`,
+      });
+    }
+    if (ins.op === "PUSH" && !Number.isFinite(ins.arg)) {
+      violations.push({
+        pc: i,
+        code: "INVALID_OPERAND",
+        message: `PUSH operand ${ins.arg} is not a finite number`,
       });
     }
     if ((ins.op === "LOAD" || ins.op === "STORE") && (ins.arg < 0 || ins.arg >= maxLocals || !Number.isInteger(ins.arg))) {
       violations.push({
-        pc: ins.pc,
+        pc: i,
         code: "LOCAL_OUT_OF_BOX",
         message: `${ins.op} slot ${ins.arg} outside [0, ${maxLocals})`,
       });
@@ -146,15 +181,15 @@ export function verifyAsmBox(program, policy = {}) {
     if (ins.op === "JMP" || ins.op === "JZ") {
       if (!Number.isInteger(ins.arg) || ins.arg < 0 || ins.arg > len) {
         violations.push({
-          pc: ins.pc,
+          pc: i,
           code: "JUMP_OUT_OF_BOX",
           message: `${ins.op} target ${ins.arg} outside [0, ${len}]`,
         });
-      } else if (!allowBackwardJumps && ins.arg <= ins.pc) {
+      } else if (!allowBackwardJumps && ins.arg <= i) {
         violations.push({
-          pc: ins.pc,
+          pc: i,
           code: "BACKWARD_JUMP_DENIED",
-          message: `${ins.op} target ${ins.arg} <= pc ${ins.pc} (loops disallowed by policy)`,
+          message: `${ins.op} target ${ins.arg} <= pc ${i} (loops disallowed by policy)`,
         });
       }
     }
@@ -165,7 +200,7 @@ export function verifyAsmBox(program, policy = {}) {
   let minDepth = 0;
   let maxDepth = 0;
 
-  if (len > 0 && violations.every((v) => v.code !== "JUMP_OUT_OF_BOX")) {
+  if (len > 0 && violations.every((v) => v.code !== "JUMP_OUT_OF_BOX" && v.code !== "UNKNOWN_OPCODE")) {
     const work = [[0, 0]];
     while (work.length > 0) {
       const [pc, depth] = work.pop();
@@ -234,13 +269,18 @@ export function verifyAsmBox(program, policy = {}) {
 }
 
 export function runBoxedAsm(program, policy = {}) {
-  const verification = verifyAsmBox(program, policy);
+  // Verify and execute one frozen copy, so what runs is exactly what was checked (no getters, no mutation
+  // between the check and the run).
+  const source = Array.isArray(program) ? program : (program && program.instructions) || [];
+  const instructions = Object.freeze(
+    Array.from(source, (ins) => Object.freeze({ pc: ins.pc, op: ins.op, byte: ins.byte, arg: ins.arg })),
+  );
+  const verification = verifyAsmBox(instructions, policy);
   if (!verification.ok) {
     const first = verification.violations[0];
     throw new Error(`ASM_BOX_REJECTED (${first.code} at pc=${first.pc}): ${first.message}`);
   }
 
-  const instructions = Array.isArray(program) ? program : program.instructions || [];
   const memoryBytes = policy.memoryBytes ?? 256;
   const maxSteps = policy.maxSteps ?? 2000;
   const maxLocals = policy.maxLocals ?? 16;

@@ -3,8 +3,27 @@
  * Enforces layout/paint containment, bounded z-index, and blocks CSS URL/import
  * and attribute-selector exfiltration channels without external dependencies.
  *
+ * This is a regex auditor over escape-decoded text, not a CSS parser. It is a lint, not a security boundary:
+ * pair it with a Content-Security-Policy that forbids the fetches it looks for.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/**
+ * Resolves CSS escapes (backslash + 1-6 hex digits + one optional whitespace, and backslash + any other
+ * character) so that `\68ttps:`, `@\69mport` or `\66ixed` are audited as the browser will read them.
+ */
+export function decodeCssEscapes(text) {
+  return String(text)
+    .replace(/\\(?:\r\n|[\n\r\f])/g, "")
+    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_, hex) => {
+      const cp = Number.parseInt(hex, 16);
+      return cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? "\uFFFD" : String.fromCodePoint(cp);
+    })
+    .replace(/\\([^0-9a-fA-F\r\n\f])/g, "$1");
+}
+
+const FETCHABLE = /^(https?:|\/\/|ftp:|wss?:|data:)/i;
 
 export function auditCssBox(cssText, policy = {}) {
   const maxZIndex = policy.maxZIndex ?? 1000;
@@ -14,7 +33,7 @@ export function auditCssBox(cssText, policy = {}) {
   const allowImport = policy.allowImport ?? false;
   const allowAttributeProbe = policy.allowAttributeProbe ?? false;
 
-  const src = String(cssText || "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const src = decodeCssEscapes(String(cssText || "").replace(/\/\*[\s\S]*?\*\//g, ""));
   const violations = [];
 
   if (!allowImport && /@import\b/i.test(src)) {
@@ -29,17 +48,33 @@ export function auditCssBox(cssText, policy = {}) {
     let m;
     while ((m = urlRegex.exec(src)) !== null) {
       const target = m[2];
-      if (/^(https?:|\/\/|ftp:|ws:|data:)/i.test(target) || target.startsWith("/")) {
+      if (FETCHABLE.test(target) || target.startsWith("/")) {
         violations.push({
           code: "CSS_URL_EXFIL_DENIED",
           message: `External/fetchable url(${target}) forbidden inside CSS Boundary Box`,
         });
       }
     }
+    // image-set(), -webkit-image-set() and src() also accept a bare string as a fetchable URL.
+    const fnRegex = /(?:-webkit-)?image-set\s*\(([^)]*)\)|\bsrc\s*\(([^)]*)\)/gi;
+    while ((m = fnRegex.exec(src)) !== null) {
+      const inner = m[1] ?? m[2] ?? "";
+      const strRegex = /(['"])([^'"]*)\1/g;
+      let sm;
+      while ((sm = strRegex.exec(inner)) !== null) {
+        if (FETCHABLE.test(sm[2].trim()) || sm[2].trim().startsWith("/")) {
+          violations.push({
+            code: "CSS_URL_EXFIL_DENIED",
+            message: `External/fetchable string URL ${sm[2]} inside ${m[0].split("(")[0]}() forbidden`,
+          });
+        }
+      }
+    }
   }
 
   if (!allowAttributeProbe) {
-    const attrProbeRegex = /\[\s*[a-zA-Z0-9_-]+\s*[*^$~|]?=\s*['"][^'"]*['"]\s*\]/g;
+    // Quoted or unquoted value, optional case flag (input[value^=a i]).
+    const attrProbeRegex = /\[\s*[a-zA-Z0-9_-]+\s*[*^$~|]?=\s*(?:'[^']*'|"[^"]*"|[^\]\s'"]+)\s*[is]?\s*\]/g;
     let m;
     while ((m = attrProbeRegex.exec(src)) !== null) {
       if (/\^=|\*=|\$=/.test(m[0])) {

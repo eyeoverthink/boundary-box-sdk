@@ -1,6 +1,6 @@
 {
   "name": "@eyeoverthink/boundary-box-sdk",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "type": "module",
   "description": "Zero-dependency multi-layer Boundary Box SDK: 256-bit byte/char masks, static ASM/opcode verifier, LEB128 WASM compiler & pre-instantiation verifier, interval arithmetic & framed structs, CSS containment auditor, self-contained immutable PNG (bbOx + Ed25519) media containers, 3-layer RFC 6962 ECS Merkle binding + 2-bit DNA codec + AES-256-GCM state capsules + 9-state TruthLedger.",
   "license": "Apache-2.0",
@@ -42,7 +42,7 @@
     "access": "public"
   },
   "scripts": {
-    "test": "node --test test/boundary-box.test.js"
+    "test": "node --test test/boundary-box.test.js test/review-2026-12-04.test.js"
   },
   "engines": {
     "node": ">=20.0.0"
