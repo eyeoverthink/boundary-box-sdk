@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Boundary Box SDK v2.0.0 — Multi-Layer Containment, 3-Layer ECS Merkle &amp; Immutable Media Workbench</title>
+  <title>Boundary Box SDK v3.0.0 — Multi-Layer Containment, 3-Layer ECS Merkle &amp; Immutable Media Workbench</title>
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <style>
     :root {
@@ -85,7 +85,7 @@
   <div class="container">
     <header>
       <div>
-        <h1>Boundary Box SDK v2.0.0 — Containment as Intrinsic Geometry</h1>
+        <h1>Boundary Box SDK v3.0.0 — Containment as Intrinsic Geometry</h1>
         <div class="sub">B = (D, M, C, E, H) · Bytes · Opcodes/ASM · LEB128 WASM · Intervals/Structs · CSS · PNG (bbOx + Ed25519) · 3-Layer ECS Merkle + AES-256-GCM Capsule</div>
       </div>
       <div class="controls">
@@ -235,7 +235,7 @@ HALT</textarea>
     </div>
 
     <footer>
-      eyeoverthink/boundary-box-sdk v2.0.0 · Apache-2.0 · Zero runtime dependencies · Zero external network calls
+      eyeoverthink/boundary-box-sdk v3.0.0 · Apache-2.0 · Zero runtime dependencies · Zero external network calls
     </footer>
   </div>
 
@@ -504,6 +504,8 @@ HALT</textarea>
     // --- TAB 6: IMMUTABLE MEDIA BOX ---
     let activePngBytes = null;
     let activePreviewUrl = null;
+    // Demo only: the keys this page generated itself. A real verifier pins keys it obtained independently.
+    const pageTrustedKeys = [];
     function showPngPreview(pngBytes) {
       if (activePreviewUrl) URL.revokeObjectURL(activePreviewUrl);
       activePreviewUrl = URL.createObjectURL(new Blob([pngBytes], { type: "image/png" }));
@@ -511,7 +513,7 @@ HALT</textarea>
     }
     async function verifyActivePngUI() {
       if (!activePngBytes) return;
-      const res = await verifyMediaBoundaryBox(activePngBytes);
+      const res = await verifyMediaBoundaryBox(activePngBytes, { expectedPublicKeys: pageTrustedKeys });
       document.getElementById("mediaOutput").textContent = JSON.stringify(
         {
           status: res.ok ? "VALID" : "BLOCKED / INVALID",
@@ -542,6 +544,7 @@ HALT</textarea>
         rgba: generateProceduralPatternRgba(64, 64, 42),
         metadata: { label: "genesis-media-box", generation: 0 },
       });
+      pageTrustedKeys.push(box.publicKeyJwk);
       activePngBytes = box.pngBytes;
       showPngPreview(activePngBytes);
       await verifyActivePngUI();
@@ -556,6 +559,7 @@ HALT</textarea>
         rgba: generateProceduralPatternRgba(64, 64, 137),
         metadata: { label: "derived-child-media" },
       });
+      pageTrustedKeys.push(child.publicKeyJwk);
       activePngBytes = child.pngBytes;
       showPngPreview(activePngBytes);
       await verifyActivePngUI();
@@ -613,7 +617,8 @@ HALT</textarea>
     async function sealEcsMerkleUI() {
       const ctxData = buildTab7Leaves();
       activeEcsBundle = await sealEcsMerkleBundle(ctxData.leaves);
-      const ver = await verifyEcsMerkleBundle(activeEcsBundle);
+      // Demo only: pins the key this page just generated.
+      const ver = await verifyEcsMerkleBundle(activeEcsBundle, undefined, { expectedPublicKeys: activeEcsBundle.publicKeySpkiB64 });
       ecsLedger.record("merkle-root", "3-Layer RFC 6962 Merkle Root + Ed25519", ver.ok ? "VERIFIED_BY_EXEC" : "CONTRADICTED", activeEcsBundle.rootHex.slice(0, 24));
       ecsLedger.record("ecs-arena", "Deterministic 60Hz Char/DWORD Wall Bounds", ctxData.arenaStats.outOfBoundsCount === 0 ? "VERIFIED_BY_EXEC" : "CONTRADICTED", `outOfBounds=${ctxData.arenaStats.outOfBoundsCount}`);
       ecsLedger.record("dna-codec", "Lossless 2-Bit DNA Codec (H <= 2.0)", ctxData.dnaStats.shannonEntropyBits <= 2.0 ? "VERIFIED_BY_TEST" : "CONTRADICTED", `H=${ctxData.dnaStats.shannonEntropyBits}`);
@@ -645,7 +650,7 @@ HALT</textarea>
     async function tamperDnaLeafUI() {
       if (!activeEcsBundle) await sealEcsMerkleUI();
       const mutatedLeaves = { ...activeEcsBundle.leavesInput, dna: activeEcsBundle.leavesInput.dna + "TTTT" };
-      const ver = await verifyEcsMerkleBundle(activeEcsBundle, mutatedLeaves);
+      const ver = await verifyEcsMerkleBundle(activeEcsBundle, mutatedLeaves, { expectedPublicKeys: activeEcsBundle.publicKeySpkiB64 });
       ecsLedger.transition("merkle-root", "CONTRADICTED", `Tampered leaves: ${ver.tamperedKeys.join(",")}`);
       document.getElementById("ecsMerkleOutput").textContent = JSON.stringify(
         {

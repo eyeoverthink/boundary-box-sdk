@@ -50,7 +50,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 test("Package parity: src/*.js and docs/lib/*.js are byte-identical", (t) => {
-  assert.equal(VERSION, "2.0.0");
+  assert.equal(VERSION, "3.0.0");
   const docsDir = path.join(__dirname, "../docs/lib");
   if (!fs.existsSync(docsDir)) { t.skip("docs/ not included in published npm tarball"); return; }
   const files = [
@@ -63,6 +63,7 @@ test("Package parity: src/*.js and docs/lib/*.js are byte-identical", (t) => {
     "media-box.js",
     "ecs-merkle-box.js",
     "encrypted-box.js",
+    "ed25519-trust.js",
   ];
   for (const f of files) {
     const a = fs.readFileSync(path.join(__dirname, "../src", f), "utf8");
@@ -206,7 +207,8 @@ test("H5: CSS containment auditor + Immutable PNG (bbOx + Ed25519) create, verif
     rgba,
     metadata: { label: "genesis-frame", generation: 0 },
   });
-  const verifiedParent = await verifyMediaBoundaryBox(parentBox.pngBytes);
+  const verifiedParent = await verifyMediaBoundaryBox(parentBox.pngBytes, parentBox.publicKeyJwk);
+  assert.equal(verifiedParent.trusted, true);
   assert.equal(verifiedParent.ok, true);
   assert.equal(verifiedParent.crcValid, true);
   assert.equal(verifiedParent.payloadHashMatch, true);
@@ -219,7 +221,7 @@ test("H5: CSS containment auditor + Immutable PNG (bbOx + Ed25519) create, verif
     rgba: generateProceduralPatternRgba(32, 32, 99),
     metadata: { label: "derived-frame" },
   });
-  const verifiedChild = await verifyMediaBoundaryBox(childBox.pngBytes);
+  const verifiedChild = await verifyMediaBoundaryBox(childBox.pngBytes, { expectedPublicKeys: childBox.publicKeyJwk });
   assert.equal(verifiedChild.ok, true);
   assert.equal(verifiedChild.manifest.payload.parentBoxDigest, verifiedParent.boxDigest);
 
@@ -228,7 +230,7 @@ test("H5: CSS containment auditor + Immutable PNG (bbOx + Ed25519) create, verif
   const idatChunk = parsed.chunks.find((c) => c.type === "IDAT");
   const tamperedPng = new Uint8Array(parentBox.pngBytes);
   tamperedPng[idatChunk.offset + 25] ^= 0xff;
-  const tamperedCheck = await verifyMediaBoundaryBox(tamperedPng);
+  const tamperedCheck = await verifyMediaBoundaryBox(tamperedPng, parentBox.publicKeyJwk);
   assert.equal(tamperedCheck.ok, false);
   assert.equal(tamperedCheck.crcValid, false);
 });
@@ -275,7 +277,7 @@ test("H6: ECS-Rigidbody Char/DWORD packing, 300-tick wall containment, 2-bit DNA
   assert.equal(tree.layer2Upper.length, 2);
 
   const bundle = await sealEcsMerkleBundle(leaves);
-  const valid = await verifyEcsMerkleBundle(bundle);
+  const valid = await verifyEcsMerkleBundle(bundle, undefined, { expectedPublicKeys: bundle.publicKeySpkiB64 });
   assert.equal(valid.ok, true);
   assert.equal(valid.signatureValid, true);
   assert.equal(valid.rootMatch, true);

@@ -12,6 +12,9 @@ const textDecoder = new TextDecoder();
 export const CAPSULE_MAGIC = "BENC";
 export const CAPSULE_VERSION = 2;
 export const MIN_PBKDF2_ITERATIONS = 210000;
+// The iteration count is read from the capsule header before anything is authenticated, so an attacker can
+// set it. Without a ceiling a capsule with 0xFFFFFFFF iterations costs about 18 minutes of CPU per attempt.
+export const MAX_PBKDF2_ITERATIONS = 2000000;
 const HEADER_BYTES = 38; // 4B magic + 1B ver + 1B flags + 4B iter + 16B salt + 12B iv
 
 export const TRUTH_STATES = Object.freeze([
@@ -27,6 +30,14 @@ export const TRUTH_STATES = Object.freeze([
 ]);
 
 const TRUTH_STATE_SET = new Set(TRUTH_STATES);
+// States that assert something was checked or refuted: they must carry evidence.
+const EVIDENCE_REQUIRED_STATES = new Set(["VERIFIED_BY_SOURCE", "VERIFIED_BY_EXEC", "VERIFIED_BY_TEST", "CONTRADICTED"]);
+
+function assertEvidence(state, evidence) {
+  if (EVIDENCE_REQUIRED_STATES.has(state) && String(evidence ?? "").trim() === "") {
+    throw new Error(`EVIDENCE_REQUIRED: state '${state}' needs non-empty evidence`);
+  }
+}
 
 function bytesToHex(bytes) {
   let out = "";
@@ -118,6 +129,9 @@ export async function encryptBoxSnapshot(payloadObj, passphrase, options = {}) {
     throw new Error("EMPTY_PASSPHRASE: passphrase must be a non-empty string");
   }
   const iterations = options.iterations ?? MIN_PBKDF2_ITERATIONS;
+  if (Number.isInteger(iterations) && iterations > (options.maxIterations ?? MAX_PBKDF2_ITERATIONS)) {
+    throw new Error(`EXCESSIVE_PBKDF2_ITERATIONS: ${iterations} > ${options.maxIterations ?? MAX_PBKDF2_ITERATIONS}`);
+  }
   if (!Number.isInteger(iterations) || iterations < MIN_PBKDF2_ITERATIONS) {
     throw new Error(`WEAK_PBKDF2_ITERATIONS: requires integer >= ${MIN_PBKDF2_ITERATIONS}`);
   }
@@ -179,7 +193,8 @@ export async function encryptBoxSnapshot(payloadObj, passphrase, options = {}) {
  * Verifies integrity footer, AAD header, and AES-256-GCM authentication tag,
  * returning { ok: true, payload, metadata } or fail-closed { ok: false, code, error }.
  */
-export async function decryptBoxSnapshot(bytesOrBase64, passphrase) {
+export async function decryptBoxSnapshot(bytesOrBase64, passphrase, options = {}) {
+  const maxIterations = options.maxIterations ?? MAX_PBKDF2_ITERATIONS;
   if (typeof passphrase !== "string" || passphrase.length === 0) {
     return { ok: false, code: "EMPTY_PASSPHRASE", error: "Passphrase must be non-empty" };
   }
@@ -225,6 +240,13 @@ export async function decryptBoxSnapshot(bytesOrBase64, passphrase) {
       ok: false,
       code: "WEAK_PBKDF2_ITERATIONS",
       error: `Refusing capsule with iterations=${iterations} < ${MIN_PBKDF2_ITERATIONS}`,
+    };
+  }
+  if (iterations > maxIterations) {
+    return {
+      ok: false,
+      code: "EXCESSIVE_PBKDF2_ITERATIONS",
+      error: `Refusing capsule with iterations=${iterations} > ${maxIterations} (header is unauthenticated)`,
     };
   }
 
@@ -293,6 +315,7 @@ export class TruthLedger {
   record(id, claim, state, evidence = "", timestamp = new Date().toISOString()) {
     if (!id || typeof id !== "string") throw new Error("TruthLedger entry id must be a non-empty string");
     TruthLedger.assertValidState(state);
+    assertEvidence(state, evidence);
     const item = {
       id,
       claim: String(claim),
@@ -307,6 +330,7 @@ export class TruthLedger {
 
   transition(id, nextState, evidence = "", timestamp = new Date().toISOString()) {
     TruthLedger.assertValidState(nextState);
+    assertEvidence(nextState, evidence);
     const existing = this.entries.get(id);
     if (!existing) {
       throw new Error(`UNKNOWN_LEDGER_ENTRY: '${id}'`);

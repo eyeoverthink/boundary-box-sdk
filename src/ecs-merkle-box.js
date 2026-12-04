@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isSmallOrderKey, ed25519PublicKeyHex, trustedEd25519Keys } from "./ed25519-trust.js";
+
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -473,11 +475,28 @@ export async function sealEcsMerkleBundle(leavesInput, options = {}) {
 /**
  * Verifies a sealed 3-Layer ECS Merkle bundle against either its own leaves
  * or a mutated candidate leaves object, reporting exact broken nodes per layer.
+ *
+ * `options.expectedPublicKeys`: the key(s) the CALLER trusts (64-hex raw key, SPKI base64, JWK, or an array).
+ * The key inside the bundle is only accepted if it is one of them; small-order keys are always refused.
+ * With no expected key, `ok` is false and `trusted` is false (error NO_TRUSTED_KEY): a bundle signed with
+ * any freshly generated key would otherwise verify. `integrityOk` reports everything except trust.
+ * For convenience the options object may be passed as the second argument when no candidate leaves are needed.
  */
-export async function verifyEcsMerkleBundle(bundle, candidateLeavesInput) {
+export async function verifyEcsMerkleBundle(bundle, candidateLeavesInput, options = {}) {
+  if (
+    candidateLeavesInput &&
+    typeof candidateLeavesInput === "object" &&
+    "expectedPublicKeys" in candidateLeavesInput &&
+    !ECS_MERKLE_LEAF_KEYS.some((k) => k in candidateLeavesInput)
+  ) {
+    options = candidateLeavesInput;
+    candidateLeavesInput = undefined;
+  }
   if (!bundle || bundle.version !== "bbox-ecs-merkle/2" || !bundle.tree) {
     return {
       ok: false,
+      integrityOk: false,
+      trusted: false,
       signatureValid: false,
       rootMatch: false,
       brokenLayer1: [],
@@ -490,7 +509,11 @@ export async function verifyEcsMerkleBundle(bundle, candidateLeavesInput) {
   }
 
   let signatureValid = false;
-  try {
+  let keyError = null;
+  const publicKeyHex = ed25519PublicKeyHex(String(bundle.publicKeySpkiB64 || ""));
+  if (!publicKeyHex || /^[0-9a-f]{64}$/i.test(String(bundle.publicKeySpkiB64 || ""))) keyError = "INVALID_PUBLIC_KEY";
+  else if (isSmallOrderKey(publicKeyHex)) keyError = "SMALL_ORDER_PUBLIC_KEY";
+  if (!keyError) try {
     const pubKey = await globalThis.crypto.subtle.importKey(
       "spki",
       base64ToBytes(bundle.publicKeySpkiB64),
@@ -536,22 +559,34 @@ export async function verifyEcsMerkleBundle(bundle, candidateLeavesInput) {
   }
 
   const rootMatch = recomputedTree.layer3Root === bundle.rootHex;
-  const ok =
+  const integrityOk =
     signatureValid &&
     rootMatch &&
     brokenLayer1.length === 0 &&
     brokenLayer2.length === 0 &&
     brokenLayer2Upper.length === 0;
 
+  const keys = trustedEd25519Keys(options.expectedPublicKeys);
+  let error = keyError;
+  let trusted = false;
+  if (keys === null) error = error || "NO_TRUSTED_KEY";
+  else if (!publicKeyHex || !keys.has(publicKeyHex)) error = error || "UNTRUSTED_PUBLIC_KEY";
+  else trusted = signatureValid;
+  const ok = integrityOk && trusted;
+
   return {
     ok,
+    integrityOk,
+    trusted,
+    publicKeyHex,
+    ...(error ? { error } : {}),
     signatureValid,
     rootMatch,
     recomputedTree,
     brokenLayer1,
     brokenLayer2,
     brokenLayer2Upper,
-    rootBroken: !ok,
+    rootBroken: !integrityOk,
     tamperedKeys,
   };
 }
