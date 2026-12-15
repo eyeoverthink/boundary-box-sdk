@@ -5,6 +5,15 @@
 
 **Zero-dependency multi-layer Boundary Box SDK, formal theory specification, and 100% offline visual workbench** treating containment as intrinsic artifact geometry $B = (D, M, C, E, H)$ across bytes, Unicode, opcodes/ASM, WebAssembly binaries, interval arithmetic & framed structs, CSS rules, immutable PNG media containers, **3-Layer RFC 6962 ECS Merkle Binding + 2-bit DNA Codec**, and **Authenticated AES-256-GCM State Capsules + 9-State TruthLedger**.
 
+<!-- status-2026-12-14:start -->
+## Current status (Dec 14, 2026)
+
+- **What it is:** A zero-dependency Boundary Box SDK with formal theory, a WASM verifier and PNG media containers (v3.0.0).
+- **Live / maintained:** Live and maintained: https://eyeoverthink.github.io/boundary-box-sdk/
+- **Just merged:** #1, README section on setting up GitHub Pages deployment.
+- **Open PRs pending:** None.
+<!-- status-2026-12-14:end -->
+
 - **Live 100% Offline 7-Tab Workbench:** https://eyeoverthink.github.io/boundary-box-sdk/
 - **Companion Full-Screen Studio:** https://eyeoverthink.github.io/ecs-data-security-studio/
 - **Formal Theory & Hypotheses H1–H7:** [THEORY.md](THEORY.md)
