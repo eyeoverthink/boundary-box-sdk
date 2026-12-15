@@ -1,3 +1,7 @@
+<!-- status-badge:start -->
+[![Status: Maintained](https://img.shields.io/badge/status-Maintained-blue)](#current-status-dec-14-2026)
+<!-- status-badge:end -->
+
 # Boundary Box SDK (`v3.0.0`)
 
 [![CI](https://github.com/eyeoverthink/boundary-box-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/eyeoverthink/boundary-box-sdk/actions/workflows/ci.yml)
